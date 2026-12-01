@@ -17,6 +17,8 @@ final class AppShortcutLauncher {
     private static let activationGrace: Duration = .seconds(1.5)
 
     private var handler: EventHandlerRef?
+    /// Told the app a shortcut is about to bring forward.
+    var didOpenApp: (URL) -> Void = { _ in }
     private var hotKeys = [EventHotKeyRef]()
     private var registeredGroups = [AppShortcutGroup]()
     private var lastOpened: (bundleID: String, at: ContinuousClock.Instant)?
@@ -174,6 +176,7 @@ final class AppShortcutLauncher {
         }
 
         lastOpened = (bundleID, ContinuousClock.now)
+        didOpenApp(appURL)
         AppActivation.open(appURL, bundleID: bundleID)
     }
 }

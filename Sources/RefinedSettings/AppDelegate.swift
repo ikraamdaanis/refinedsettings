@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let mouseScrollReversal = EventTapSupervisor(isWanted: { MouseScrollSetting.reversesAnyAxis }, makeTap: ScrollReverser.makeTap)
     private let mouseButtonRemapping = EventTapSupervisor(isWanted: { MouseButtonSetting.remapsAnyButton }, makeTap: ButtonRemapper.makeTap)
     private let desktopCycling = DesktopCycler()
+    private let desktopFollowing = DesktopFollower()
     private let appShortcuts = AppShortcutLauncher()
     private lazy var superKey = EventTapSupervisor(isWanted: { SuperKeySetting.isOn }, makeTap: SuperKey.makeTap) { [weak self] _ in
         self?.syncCapsLockRemap()
@@ -41,9 +42,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcutRecordingObserver = NotificationCenter.default.addObserver(forName: ShortcutRecording.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.appShortcuts.sync() }
         }
+        appShortcuts.didOpenApp = { [weak self] appURL in
+            self?.desktopFollowing.didPick(appURL)
+        }
         mouseScrollReversal.sync()
         mouseButtonRemapping.sync()
         desktopCycling.sync()
+        desktopFollowing.sync()
         superKey.sync()
         syncCapsLockRemap()
         appShortcuts.sync()
@@ -98,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouseScrollReversal.sync()
         mouseButtonRemapping.sync()
         desktopCycling.sync()
+        desktopFollowing.sync()
         superKey.sync()
         syncCapsLockRemap()
         appShortcuts.sync()

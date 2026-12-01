@@ -3,16 +3,24 @@ import SwiftUI
 
 struct DesktopAndDockPane: View {
     @AppStorage(DesktopCyclingSetting.key) private var isCycling = false
+    @AppStorage(DesktopFollowingSetting.key) private var isFollowing = false
     @State private var shortcuts = DesktopShortcut.loadAll()
     @State private var hasAccessibilityAccess = AXIsProcessTrusted()
+    @ObservedObject private var store = SystemPreferenceStore.shared
 
-    private var isCyclingBinding: Binding<Bool> {
+    /// macOS's own "switch to a Space with open windows" still switches when an app closes, so it has to go off.
+    private var macOSStillSwitches: Bool {
+        store.bool(.spacesSwitchOnActivate, whenUnset: true)
+    }
+
+    /// Asks for Accessibility access as the switch goes on, when it's missing.
+    private func requestingAccess(_ isOn: Binding<Bool>) -> Binding<Bool> {
         Binding(
-            get: { isCycling },
-            set: { isNowCycling in
-                isCycling = isNowCycling
+            get: { isOn.wrappedValue },
+            set: { isNowOn in
+                isOn.wrappedValue = isNowOn
 
-                if isNowCycling && !AXIsProcessTrusted() {
+                if isNowOn && !AXIsProcessTrusted() {
                     SafariProfiles.requestAccess()
                 }
             }
@@ -43,13 +51,29 @@ struct DesktopAndDockPane: View {
                 PaneSectionHeader(title: "Windows", help: "Apps you already have open need reopening to pick this up.")
             }
             Section("Mission Control") {
-                Toggle(isOn: isCyclingBinding) {
+                Toggle(isOn: requestingAccess($isCycling)) {
                     Text("Cycle through windows")
                     Text(cyclingExplanation)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.mini)
-                if isCycling && !hasAccessibilityAccess {
+                Toggle(isOn: requestingAccess($isFollowing)) {
+                    Text("Switch desktops only when you pick an app")
+                    Text("Clicking an app in the Dock, choosing it with ⌘Tab or using its app shortcut takes you to its desktop. Closing a window or quitting an app keeps you where you are.")
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                if isFollowing && macOSStillSwitches {
+                    LabeledContent {
+                        Button("Open Desktop & Dock…") {
+                            AppInfo.openSystemSettings(paneID: "com.apple.Desktop-Settings.extension")
+                        }
+                    } label: {
+                        Text("macOS still switches desktops itself")
+                        Text("Under Mission Control, turn off \"When switching to an application, switch to a Space with open windows for the application\". Refined Settings does that switching from here on.")
+                    }
+                }
+                if (isCycling || isFollowing) && !hasAccessibilityAccess {
                     AccessibilityAccessRow(reason: "Refined Settings can't bring windows forward without it.")
                 }
             }

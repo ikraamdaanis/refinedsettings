@@ -30,6 +30,12 @@ enum WindowFocus {
     /// How long the search for windows on other desktops may take, so an app that's slow to answer doesn't hold it up.
     private static let otherDesktopsSearchLimit: TimeInterval = 0.25
 
+    /// Windows seen on the desktop you were on at the time, by ID. Accessibility only lists the windows on the
+    /// desktop you're on, but a window found there can still be brought forward from anywhere, so going back to it
+    /// needn't search for it again.
+    @MainActor
+    private static var rememberedWindows: [CGWindowID: AXUIElement] = [:]
+
     /// Focuses the window at the back of a desktop. It comes to the front, so the next call finds a different one and
     /// repeated calls rotate through them all.
     static func focusBackmostWindow(on spaceID: UInt64) {
@@ -70,6 +76,45 @@ enum WindowFocus {
         return true
     }
 
+    /// Takes you to the desktop an app's windows are on, as macOS does when it switches to a Space with open windows
+    /// for an app. Does nothing while one of its windows shows on the desktop you're on.
+    @MainActor
+    static func goToDesktop(of processID: pid_t) {
+        guard let window = windowToGoTo(of: processID) else { return }
+
+        focus(window, of: processID)
+    }
+
+    /// The window whose desktop `goToDesktop` takes you to: whichever of the app's windows on other desktops was in
+    /// front most recently. Nil while one of its windows shows on the desktop you're on.
+    @MainActor
+    static func windowToGoTo(of processID: pid_t) -> AXUIElement? {
+        guard !hasWindowOnScreen(processID) else { return nil }
+
+        let windowIDs = windowIDsOffActiveDesktop(of: processID)
+
+        // Not just the first: apps such as Chrome keep hidden windows like menus in front of their real ones, and
+        // Accessibility never lists those, so they're never remembered.
+        if let window = windowIDs.lazy.compactMap({ windowID in rememberedWindows[windowID] }).first { return window }
+
+        return mainWindow(of: processID) ?? frontWindow(among: windowIDs, of: processID)
+    }
+
+    /// Notes the windows on the desktop you're on, of every app or just one, for `windowToGoTo` to find later. Windows
+    /// that have closed are forgotten.
+    @MainActor
+    static func rememberWindowsOnActiveDesktop(of processID: pid_t? = nil) {
+        guard let windowInfos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+
+        let openWindowIDs = Set(windowInfos.compactMap { windowInfo in windowInfo[kCGWindowNumber as String] as? CGWindowID })
+        rememberedWindows = rememberedWindows.filter { windowID, _ in openWindowIDs.contains(windowID) }
+        let processIDs = processID.map { onlyProcessID in [onlyProcessID] } ?? Set(onScreenWindowOwners())
+
+        for processID in processIDs {
+            rememberedWindows.merge(standardWindows(of: processID)) { _, found in found }
+        }
+    }
+
     /// The window an app would act on, which is the one in front while the app is.
     static func mainWindowID(of processID: pid_t) -> CGWindowID? {
         mainWindow(of: processID).flatMap(windowID(of:))
@@ -79,7 +124,7 @@ enum WindowFocus {
     /// comes forward. Minimized windows and panels are left out.
     static func switchableWindows(of processID: pid_t) -> [(id: CGWindowID, element: AXUIElement)] {
         var windows = standardWindows(of: processID)
-        let unlistedIDs = windowIDsOffActiveDesktop(of: processID).subtracting(windows.keys)
+        let unlistedIDs = Set(windowIDsOffActiveDesktop(of: processID)).subtracting(windows.keys)
 
         if !unlistedIDs.isEmpty {
             for (windowID, window) in standardWindowsByElementID(of: processID) where unlistedIDs.contains(windowID) {
@@ -123,8 +168,48 @@ enum WindowFocus {
         return getWindowID(window, &windowID) == .success ? windowID : nil
     }
 
-    /// The app's ordinary windows that show on some desktop other than the one you're on.
-    private static func windowIDsOffActiveDesktop(of processID: pid_t) -> Set<CGWindowID> {
+    /// Whether any of the app's windows show on the desktop you're on, on any display.
+    private static func hasWindowOnScreen(_ processID: pid_t) -> Bool {
+        onScreenWindowOwners().contains(processID)
+    }
+
+    /// The apps with ordinary windows showing on the desktop you're on, on any display. Invisible windows some apps
+    /// keep around don't count.
+    private static func onScreenWindowOwners() -> [pid_t] {
+        guard let windowInfos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+
+        return windowInfos.compactMap { windowInfo in
+            guard windowInfo[kCGWindowLayer as String] as? Int == 0, windowInfo[kCGWindowAlpha as String] as? Double ?? 1 > 0 else { return nil }
+
+            return windowInfo[kCGWindowOwnerPID as String] as? pid_t
+        }
+    }
+
+    /// The first of `windowIDs` that can be found, searching only as far as it has to.
+    private static func frontWindow(among windowIDs: [CGWindowID], of processID: pid_t) -> AXUIElement? {
+        let ranks = Dictionary(windowIDs.enumerated().map { rank, windowID in (windowID, rank) }, uniquingKeysWith: { first, _ in first })
+        var best: (rank: Int, window: AXUIElement)?
+
+        guard !ranks.isEmpty else { return nil }
+
+        forEachElementByID(of: processID) { element in
+            // The window ID first, because it rules out most elements in one round trip.
+            guard let windowID = windowID(of: element),
+                  let rank = ranks[windowID],
+                  rank < best?.rank ?? .max,
+                  isStandard(element)
+            else { return true }
+
+            best = (rank, element)
+
+            return rank > 0
+        }
+
+        return best?.window
+    }
+
+    /// The app's ordinary windows that show on some desktop other than the one you're on, front to back.
+    private static func windowIDsOffActiveDesktop(of processID: pid_t) -> [CGWindowID] {
         guard let windowInfos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
 
         let activeSpaceID = DesktopSpaces.activeID
@@ -139,16 +224,30 @@ enum WindowFocus {
             return !spaceIDs.isEmpty && !spaceIDs.contains(activeSpaceID) ? windowID : nil
         }
 
-        return Set(windowIDs)
+        return windowIDs
     }
 
     /// Finds an app's windows by trying each element ID in turn, which reaches the windows on every desktop.
     private static func standardWindowsByElementID(of processID: pid_t) -> [CGWindowID: AXUIElement] {
+        var windows: [CGWindowID: AXUIElement] = [:]
+
+        forEachElementByID(of: processID) { element in
+            if attribute(kAXRoleAttribute, of: element) == kAXWindowRole && isStandard(element), let windowID = windowID(of: element) {
+                windows[windowID] = element
+            }
+
+            return true
+        }
+
+        return windows
+    }
+
+    /// Hands `body` each of an app's elements in turn, on every desktop, until it returns false or the time's up.
+    private static func forEachElementByID(of processID: pid_t, _ body: (AXUIElement) -> Bool) {
         var token = Data(count: 20)
         token.replaceSubrange(0..<4, with: withUnsafeBytes(of: processID) { bytes in Data(bytes) })
         token.replaceSubrange(8..<12, with: withUnsafeBytes(of: remoteTokenMarker) { bytes in Data(bytes) })
         let deadline = Date.now.addingTimeInterval(otherDesktopsSearchLimit)
-        var windows: [CGWindowID: AXUIElement] = [:]
 
         for elementID in elementIDsToTry {
             if Date.now > deadline { break }
@@ -159,12 +258,8 @@ enum WindowFocus {
 
             AXUIElementSetMessagingTimeout(element, Float(otherDesktopsSearchLimit))
 
-            if attribute(kAXRoleAttribute, of: element) == kAXWindowRole && isStandard(element), let windowID = windowID(of: element) {
-                windows[windowID] = element
-            }
+            if !body(element) { break }
         }
-
-        return windows
     }
 
     private static func isMinimized(_ window: AXUIElement) -> Bool {

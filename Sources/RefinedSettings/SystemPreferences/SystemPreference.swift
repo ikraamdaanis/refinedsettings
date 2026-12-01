@@ -50,6 +50,7 @@ extension SystemPreference {
     static let dockLocksSize = SystemPreference(domain: dockDomain, key: "size-immutable")
     static let dockLocksItems = SystemPreference(domain: dockDomain, key: "contents-immutable")
     static let dockLocksPosition = SystemPreference(domain: dockDomain, key: "position-immutable")
+    static let spacesSwitchOnActivate = SystemPreference(domain: globalDomain, key: "AppleSpacesSwitchOnActivate")
     static let windowsDragOnGesture = SystemPreference(domain: globalDomain, key: "NSWindowShouldDragOnGesture")
     static let pressAndHoldShowsAccents = SystemPreference(domain: globalDomain, key: "ApplePressAndHoldEnabled")
     static let keyRepeatRate = SystemPreference(domain: globalDomain, key: "KeyRepeat")
@@ -67,13 +68,13 @@ extension SystemPreference {
     static let reopensWindowsAtLogin = SystemPreference(domain: "com.apple.loginwindow", key: "TALLogoutSavesState")
 
     static let screenshotPreferences = [screenshotFormat, screenshotDisablesShadow, screenshotIncludesDate, screenshotName]
-    /// `dockAutohide` is left out because the app only reads it.
+    /// `dockAutohide` is left out because the app only reads it, as it does `spacesSwitchOnActivate`.
     static let dockPreferences = [dockAutohideDelay, dockAutohideAnimationTime, dockDimsHiddenApps, dockLocksSize, dockLocksItems, dockLocksPosition]
     static let keyboardPreferences = [pressAndHoldShowsAccents, keyRepeatRate, keyRepeatDelay, smartQuotes, smartDashes]
     static let finderPreferences = [finderShowsFullPath, finderShowsHiddenFiles, finderDefaultView, finderSearchView, skipsDSStoreOnNetworkDrives]
     /// The padding always changes along with the spacing, so the pair counts as one change.
     static let menuBarPreferences = [menusShowIcons, menuBarItemSpacing]
-    static let everyPreference = screenshotPreferences + dockPreferences + keyboardPreferences + finderPreferences + menuBarPreferences + [dockAutohide, windowsDragOnGesture, reopensWindowsAtLogin]
+    static let everyPreference = screenshotPreferences + dockPreferences + keyboardPreferences + finderPreferences + menuBarPreferences + [dockAutohide, spacesSwitchOnActivate, windowsDragOnGesture, reopensWindowsAtLogin]
     /// Synchronising reaches a whole domain at once, so one preference from each is enough to refresh them all.
     static let onePreferencePerDomain: [SystemPreference] = {
         var seenDomains = Set<SystemPreference>()
